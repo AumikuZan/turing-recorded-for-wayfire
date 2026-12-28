@@ -1,10 +1,3 @@
-"""Standalone Wayland/Wayfire screen recording, virtual camera streaming & screenshot backend.
-
-Uses pure Python 3 standard library + native Wayland CLI tools:
-wf-recorder, grim, slurp, wl-copy, wpctl (PipeWire), and v4l2loopback.
-Zero GTK/UI dependencies required (optional GLib main-loop dispatch if present).
-"""
-
 from __future__ import annotations
 
 import json
@@ -139,20 +132,9 @@ VALID_TUNES = ("film", "stillimage", "animation", "zerolatency", "none")
 VALID_PIXFMTS = ("yuv420p", "yuv444p")
 VALID_SCREENSHOT_FORMATS = ("png", "jpeg")
 
-_AUDIO_LABELS = {
-    "system": "Audio del sistema",
-    "mic": "Micrófono",
-    "none": "Sin audio",
-}
-_AREA_LABELS = {
-    "fullscreen": "Pantalla completa",
-    "region": "Región",
-}
+_AUDIO_LABELS = {"system": "Sistema", "mic": "Micrófono", "none": "Sin audio"}
+_AREA_LABELS = {"fullscreen": "Pantalla", "region": "Región"}
 
-
-# ---------------------------------------------------------------------------
-# Zero-dependency subprocess, environment & optional GLib dispatch helpers
-# ---------------------------------------------------------------------------
 
 def _default_path_prefixes() -> list[str]:
     home = Path.home()
@@ -173,18 +155,16 @@ def _default_path_prefixes() -> list[str]:
 
 
 def _merge_path(path_value: str, extra_prefixes: list[str]) -> str:
-    parts = [p for p in extra_prefixes + path_value.split(":") if p]
     seen: set[str] = set()
     ordered: list[str] = []
-    for p in parts:
-        if p not in seen:
+    for p in extra_prefixes + path_value.split(":"):
+        if p and p not in seen:
             seen.add(p)
             ordered.append(p)
     return ":".join(ordered)
 
 
 def build_clean_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Build subprocess environment with LC_ALL=C and clean PATH."""
     env = os.environ.copy()
     env.pop("LD_PRELOAD", None)
     env["LC_ALL"] = "C"
@@ -196,7 +176,6 @@ def build_clean_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def build_gui_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Build subprocess environment preserving user locale and Wayland variables."""
     env = os.environ.copy()
     for var in ("LD_PRELOAD", "ADW_DISABLE_PORTAL"):
         env.pop(var, None)
@@ -212,7 +191,6 @@ def run_cmd(
     shell: bool = False,
     extra_env: dict[str, str] | None = None,
 ) -> tuple[bool, str, str]:
-    """Execute a command synchronously and return (ok, stdout, stderr)."""
     try:
         proc = subprocess.run(
             args,
@@ -233,7 +211,6 @@ def launch_detached(
     extra_env: dict[str, str] | None = None,
     cwd: str | None = None,
 ) -> bool:
-    """Launch an external process detached in its own session."""
     try:
         subprocess.Popen(
             args,
@@ -250,7 +227,6 @@ def launch_detached(
 
 
 def _dispatch_callback(fn: Callable[[], None]) -> None:
-    """Marshal callback to GLib main loop when active; otherwise invoke directly."""
     glib = sys.modules.get("gi.repository.GLib")
     if glib is not None:
         try:
@@ -268,7 +244,6 @@ def _dispatch_callback(fn: Callable[[], None]) -> None:
 
 
 def _hyprctl_json(subcmd: str, timeout: float = 0.5) -> Any:
-    """Query Hyprland IPC UNIX socket directly if running under Hyprland."""
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     if sig:
         xdg = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -307,10 +282,6 @@ def _hyprctl_json(subcmd: str, timeout: float = 0.5) -> Any:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Configuration sanitization & persistence
-# ---------------------------------------------------------------------------
-
 def _clamp_int(raw_val: Any, default: int, lo: int, hi: int) -> int:
     try:
         val = int(round(float(raw_val)))
@@ -320,23 +291,15 @@ def _clamp_int(raw_val: Any, default: int, lo: int, hi: int) -> int:
 
 
 def _sanitize_dir(raw_val: Any, default: str) -> str:
-    if isinstance(raw_val, str):
-        stripped = raw_val.strip()
-        if stripped:
-            return str(Path(os.path.expanduser(stripped)))
+    if isinstance(raw_val, str) and raw_val.strip():
+        return str(Path(os.path.expanduser(raw_val.strip())))
     return default
 
 
 def sanitize_recorder_prefs(raw: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Validate and normalize quick screen recorder preferences."""
     src = raw if isinstance(raw, dict) else {}
-    area = src.get("area")
-    if area not in VALID_AREAS:
-        area = DEFAULT_RECORDER_PREFS["area"]
-
-    audio = src.get("audio")
-    if audio not in VALID_AUDIO_MODES:
-        audio = DEFAULT_RECORDER_PREFS["audio"]
+    area = src.get("area") if src.get("area") in VALID_AREAS else DEFAULT_RECORDER_PREFS["area"]
+    audio = src.get("audio") if src.get("audio") in VALID_AUDIO_MODES else DEFAULT_RECORDER_PREFS["audio"]
 
     try:
         fps = int(src.get("fps", DEFAULT_RECORDER_PREFS["fps"]))
@@ -352,16 +315,10 @@ def sanitize_recorder_prefs(raw: dict[str, Any] | None = None) -> dict[str, Any]
     if countdown not in VALID_COUNTDOWNS:
         countdown = DEFAULT_RECORDER_PREFS["countdown"]
 
-    return {
-        "area": area,
-        "audio": audio,
-        "fps": fps,
-        "countdown": countdown,
-    }
+    return {"area": area, "audio": audio, "fps": fps, "countdown": countdown}
 
 
 def detect_quality_profile(settings: dict[str, Any]) -> str:
-    """Return matching named profile key or `custom` if settings diverged."""
     for key, prof in QUALITY_PROFILES.items():
         if (
             settings.get("codec") == prof["codec"]
@@ -379,7 +336,6 @@ def detect_quality_profile(settings: dict[str, Any]) -> str:
 
 
 def apply_quality_profile(settings: dict[str, Any], profile_key: str) -> dict[str, Any]:
-    """Return sanitized settings updated with a named quality profile."""
     merged = dict(settings)
     prof = QUALITY_PROFILES.get(profile_key)
     if prof:
@@ -391,7 +347,6 @@ def apply_quality_profile(settings: dict[str, Any], profile_key: str) -> dict[st
 
 
 def sanitize_capture_settings(raw: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Validate and normalize advanced video encoding & screenshot settings."""
     src = raw if isinstance(raw, dict) else {}
     d = DEFAULT_CAPTURE_SETTINGS
 
@@ -448,47 +403,36 @@ def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
 
 
 def load_recorder_prefs(path: Path = PREFS_FILE) -> dict[str, Any]:
-    """Load persisted quick screen recorder preferences from disk."""
     try:
         if path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return sanitize_recorder_prefs(data)
+            return sanitize_recorder_prefs(json.loads(path.read_text(encoding="utf-8")))
     except Exception:
         pass
     return dict(DEFAULT_RECORDER_PREFS)
 
 
 def save_recorder_prefs(prefs: dict[str, Any], path: Path = PREFS_FILE) -> dict[str, Any]:
-    """Sanitize and atomically save quick screen recorder preferences to disk."""
     clean = sanitize_recorder_prefs(prefs)
     _atomic_json_write(path, clean)
     return clean
 
 
 def load_capture_settings(path: Path = ADVANCED_PREFS_FILE) -> dict[str, Any]:
-    """Load persisted advanced recording & screenshot settings from disk."""
     try:
         if path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return sanitize_capture_settings(data)
+            return sanitize_capture_settings(json.loads(path.read_text(encoding="utf-8")))
     except Exception:
         pass
     return dict(DEFAULT_CAPTURE_SETTINGS)
 
 
 def save_capture_settings(settings: dict[str, Any], path: Path = ADVANCED_PREFS_FILE) -> dict[str, Any]:
-    """Sanitize and atomically save advanced recording & screenshot settings to disk."""
     clean = sanitize_capture_settings(settings)
     _atomic_json_write(path, clean)
     return clean
 
 
-# ---------------------------------------------------------------------------
-# Compositor detection & output discovery (Wayfire, Hyprland, Sway, wlroots)
-# ---------------------------------------------------------------------------
-
 def detect_compositor() -> str:
-    """Detect active wlroots/Wayland compositor ('wayfire' | 'hyprland' | 'sway' | 'wlroots')."""
     if os.environ.get("WAYFIRE_SOCKET"):
         return "wayfire"
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -496,22 +440,18 @@ def detect_compositor() -> str:
     if os.environ.get("SWAYSOCK"):
         return "sway"
     desktop = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
-    if "wayfire" in desktop:
-        return "wayfire"
-    if "hyprland" in desktop:
-        return "hyprland"
-    if "sway" in desktop:
-        return "sway"
+    for name in ("wayfire", "hyprland", "sway"):
+        if name in desktop:
+            return name
     return "wlroots"
 
 
 def wayfire_ipc_request(method: str, data: dict[str, Any] | None = None, timeout: float = 0.5) -> Any:
-    """Query Wayfire IPC Unix socket using its 4-byte LE length-prefixed JSON protocol."""
     sock_path = os.environ.get("WAYFIRE_SOCKET")
     if not sock_path or not os.path.exists(sock_path):
         return None
     payload = json.dumps({"method": method, "data": data or {}}).encode("utf-8")
-    frame = struct.pack("<I", len(payload)) + payload
+    frame = struct.pack("<I", len(payload)) + payload  # 4-byte LE length prefix
     sock: socket.socket | None = None
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -545,10 +485,8 @@ def wayfire_ipc_request(method: str, data: dict[str, Any] | None = None, timeout
 
 
 def query_compositor_outputs() -> list[dict[str, Any]]:
-    """Return normalized output dicts [{'name', 'width', 'height', 'focused'}] across Wayfire/Hyprland/Sway/wlroots."""
     comp = detect_compositor()
 
-    # 1. Wayfire IPC (window-rules/get-focused-output + window-rules/list-outputs)
     if comp == "wayfire" or os.environ.get("WAYFIRE_SOCKET"):
         focused_info = wayfire_ipc_request("window-rules/get-focused-output")
         focused_name = ""
@@ -585,27 +523,22 @@ def query_compositor_outputs() -> list[dict[str, Any]]:
         if focused_entry is not None:
             return [focused_entry]
 
-    # 2. Hyprland IPC
     if comp == "hyprland":
         mons = _hyprctl_json("monitors")
         if isinstance(mons, list) and mons:
-            out = []
-            for m in mons:
-                if not isinstance(m, dict):
-                    continue
-                name = str(m.get("name") or "")
-                if not name:
-                    continue
-                out.append({
-                    "name": name,
+            out = [
+                {
+                    "name": str(m["name"]),
                     "width": int(m.get("width") or 1920),
                     "height": int(m.get("height") or 1080),
                     "focused": bool(m.get("focused", False)),
-                })
+                }
+                for m in mons
+                if isinstance(m, dict) and m.get("name")
+            ]
             if out:
                 return out
 
-    # 3. Sway IPC
     if comp == "sway" and shutil.which("swaymsg"):
         ok, raw, _ = run_cmd(["swaymsg", "-t", "get_outputs"], timeout=1.5)
         if ok and raw:
@@ -630,7 +563,6 @@ def query_compositor_outputs() -> list[dict[str, Any]]:
             except Exception:
                 pass
 
-    # 4. Generic wlroots via wlr-randr --json
     if shutil.which("wlr-randr"):
         ok, raw, _ = run_cmd(["wlr-randr", "--json"], timeout=1.5)
         if ok and raw:
@@ -656,30 +588,17 @@ def query_compositor_outputs() -> list[dict[str, Any]]:
             except Exception:
                 pass
 
-    # 5. Fallback via wf-recorder -L (pure Wayland wl_output list)
     if shutil.which("wf-recorder"):
         ok, raw, _ = run_cmd(["wf-recorder", "-L"], timeout=1.5)
         if ok and raw:
             out = []
             for line in raw.splitlines():
-                # Formats vary across versions: "DP-1" or "Name: DP-1 Description: ..."
-                line = line.strip()
-                if not line:
-                    continue
-                m = re.match(r"^(?:Name:\s*)?([A-Za-z0-9_.-]+)", line)
-                if m:
-                    name = m.group(1)
-                    if name.lower() not in ("available", "outputs", "output"):
-                        out.append({
-                            "name": name,
-                            "width": 1920,
-                            "height": 1080,
-                            "focused": len(out) == 0,
-                        })
+                m = re.match(r"^(?:Name:\s*)?([A-Za-z0-9_.-]+)", line.strip())
+                if m and m.group(1).lower() not in ("available", "outputs", "output"):
+                    out.append({"name": m.group(1), "width": 1920, "height": 1080, "focused": len(out) == 0})
             if out:
                 return out
 
-    # 6. Optional GDK fallback (only if GTK4/Gdk is already loaded by caller UI)
     gdk = sys.modules.get("gi.repository.Gdk")
     if gdk is not None:
         try:
@@ -710,16 +629,11 @@ def query_compositor_outputs() -> list[dict[str, Any]]:
 
 
 def resolve_focused_output() -> str | None:
-    """Return the connector name of the currently focused output."""
     mons = query_compositor_outputs()
-    if mons:
-        focused = next((m.get("name") for m in mons if m.get("focused")), None)
-        if isinstance(focused, str) and focused:
-            return focused
-        first = mons[0].get("name")
-        if isinstance(first, str) and first:
-            return first
-    return None
+    if not mons:
+        return None
+    focused = next((m.get("name") for m in mons if m.get("focused")), mons[0].get("name"))
+    return focused if isinstance(focused, str) and focused else None
 
 
 def _active_monitor_resolution() -> tuple[int, int]:
@@ -727,18 +641,13 @@ def _active_monitor_resolution() -> tuple[int, int]:
     if mons:
         focused = next((m for m in mons if m.get("focused")), mons[0])
         try:
-            w = int(focused.get("width") or 1920)
-            h = int(focused.get("height") or 1080)
+            w, h = int(focused.get("width") or 1920), int(focused.get("height") or 1080)
             if w > 0 and h > 0:
                 return w, h
         except (TypeError, ValueError):
             pass
     return 1920, 1080
 
-
-# ---------------------------------------------------------------------------
-# Bitrate / file-size estimation & formatting
-# ---------------------------------------------------------------------------
 
 def _preset_size_factor(preset: str) -> float:
     return {
@@ -758,15 +667,13 @@ def estimate_mb_per_minute(
     *,
     resolution: tuple[int, int] | None = None,
 ) -> str:
-    """Estimate approximate output size in MB/min calibrated for desktop screen capture."""
     p = sanitize_recorder_prefs(prefs if prefs is not None else load_recorder_prefs())
     s = sanitize_capture_settings(settings if settings is not None else load_capture_settings())
 
     audio_kbps = 0 if p["audio"] == "none" else int(s["audio_bitrate_kbps"])
     rc = s["rate_control"]
     if rc == "cbr":
-        total_kbps = int(s["bitrate_kbps"]) + audio_kbps
-        mb = total_kbps * 60.0 / 8.0 / 1024.0
+        mb = (int(s["bitrate_kbps"]) + audio_kbps) * 60.0 / 8.0 / 1024.0
         return f"~{mb:.0f} MB/min" if mb >= 10 else f"~{mb:.1f} MB/min"
 
     w, h = resolution if resolution is not None else _active_monitor_resolution()
@@ -791,47 +698,33 @@ def estimate_mb_per_minute(
     high_mb = (high_video_kbps + audio_kbps) * 60.0 / 8.0 / 1024.0
     lo_r = max(1, int(round(low_mb)))
     hi_r = max(lo_r, int(round(high_mb)))
-    if lo_r == hi_r:
-        return f"~{lo_r} MB/min"
-    return f"~{lo_r}–{hi_r} MB/min"
+    return f"~{lo_r} MB/min" if lo_r == hi_r else f"~{lo_r}–{hi_r} MB/min"
 
 
 def format_capture_profile_summary(
     prefs: dict[str, Any] | None = None,
     settings: dict[str, Any] | None = None,
 ) -> str:
-    """Return a concise summary like `Medio · 30 FPS · ~5–18 MB/min`."""
     p = sanitize_recorder_prefs(prefs if prefs is not None else load_recorder_prefs())
     s = sanitize_capture_settings(settings if settings is not None else load_capture_settings())
     prof_key = s.get("quality_profile", "custom")
     if prof_key in QUALITY_PROFILES:
         prof_lbl = QUALITY_PROFILES[prof_key]["label"]
+    elif s["rate_control"] == "cbr":
+        prof_lbl = f"CBR {s['bitrate_kbps'] / 1000:.1f} Mbps"
     else:
-        rc = s["rate_control"]
-        if rc == "cbr":
-            prof_lbl = f"CBR {s['bitrate_kbps'] / 1000:.1f} Mbps"
-        else:
-            prof_lbl = f"CRF {s['crf']}"
-    est = estimate_mb_per_minute(p, s)
-    return f"{prof_lbl} · {p['fps']} FPS · {est}"
+        prof_lbl = f"CRF {s['crf']}"
+    return f"{prof_lbl} · {p['fps']} FPS · {estimate_mb_per_minute(p, s)}"
 
 
 def format_duration(seconds: float) -> str:
-    """Format elapsed seconds as MM:SS or H:MM:SS."""
     total = max(0, int(seconds))
     hours, rem = divmod(total, 3600)
     mins, secs = divmod(rem, 60)
-    if hours > 0:
-        return f"{hours}:{mins:02d}:{secs:02d}"
-    return f"{mins:02d}:{secs:02d}"
+    return f"{hours}:{mins:02d}:{secs:02d}" if hours > 0 else f"{mins:02d}:{secs:02d}"
 
-
-# ---------------------------------------------------------------------------
-# PipeWire audio & v4l2loopback virtual camera helpers
-# ---------------------------------------------------------------------------
 
 def parse_wpctl_node_name(inspect_output: str) -> str | None:
-    """Extract PipeWire `node.name` from `wpctl inspect` output."""
     if not inspect_output:
         return None
     m = re.search(r'node\.name\s*=\s*"([^"]+)"', inspect_output)
@@ -839,27 +732,18 @@ def parse_wpctl_node_name(inspect_output: str) -> str | None:
 
 
 def resolve_default_audio_device(audio_mode: str) -> str | None:
-    """Resolve the Pulse/PipeWire source device name for `system`, `mic`, or `none`."""
-    if audio_mode == "none":
-        return None
     if audio_mode == "system":
         ok, out, _ = run_cmd(["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"], timeout=2.5)
-        if not ok:
-            return None
-        node = parse_wpctl_node_name(out)
+        node = parse_wpctl_node_name(out) if ok else None
         return f"{node}.monitor" if node else None
     if audio_mode == "mic":
         ok, out, _ = run_cmd(["wpctl", "inspect", "@DEFAULT_AUDIO_SOURCE@"], timeout=2.5)
-        if not ok:
-            return None
-        return parse_wpctl_node_name(out)
+        return parse_wpctl_node_name(out) if ok else None
     return None
 
 
 def find_virtual_camera_device() -> tuple[str, str] | None:
-    """Locate an active v4l2loopback device for screen streaming, returning (device_path, label)."""
     sys_v4l = Path("/sys/class/video4linux")
-    preferred: tuple[str, str] | None = None
     fallback: tuple[str, str] | None = None
     try:
         if sys_v4l.is_dir():
@@ -873,26 +757,16 @@ def find_virtual_camera_device() -> tuple[str, str] | None:
                 label = label_file.read_text(encoding="utf-8", errors="ignore").strip() if label_file.is_file() else ""
                 low = label.lower()
                 if VIRTUAL_CAM_LABEL.lower() in low or "turing" in low or "screen" in low:
-                    preferred = (dev_path, label or VIRTUAL_CAM_LABEL)
-                    break
-                if "loopback" in low or "virtual" in low or entry.name == f"video{VIRTUAL_CAM_DEFAULT_NR}":
-                    if fallback is None:
-                        fallback = (dev_path, label or "Cámara virtual")
+                    return (dev_path, label or VIRTUAL_CAM_LABEL)
+                if fallback is None and ("loopback" in low or "virtual" in low or entry.name == f"video{VIRTUAL_CAM_DEFAULT_NR}"):
+                    fallback = (dev_path, label or "v4l2loopback")
     except OSError:
         pass
-    if preferred is not None:
-        return preferred
     if fallback is not None:
         return fallback
     default_dev = f"/dev/video{VIRTUAL_CAM_DEFAULT_NR}"
-    if os.path.exists(default_dev):
-        return (default_dev, VIRTUAL_CAM_LABEL)
-    return None
+    return (default_dev, VIRTUAL_CAM_LABEL) if os.path.exists(default_dev) else None
 
-
-# ---------------------------------------------------------------------------
-# Command builders (wf-recorder record, wf-recorder v4l2 stream, grim)
-# ---------------------------------------------------------------------------
 
 def build_wf_stream_cmd(
     device: str,
@@ -901,22 +775,8 @@ def build_wf_stream_cmd(
     output_name: str | None = None,
     fps: int = 30,
 ) -> list[str]:
-    """Build a wf-recorder command that streams Wayland screen frames into a v4l2loopback device."""
     clean_fps = max(10, min(60, int(fps)))
-    cmd = [
-        "wf-recorder",
-        "-m",
-        "v4l2",
-        "-c",
-        "rawvideo",
-        "-x",
-        "yuv420p",
-        "-D",
-        "-r",
-        str(clean_fps),
-        "-f",
-        device,
-    ]
+    cmd = ["wf-recorder", "-m", "v4l2", "-c", "rawvideo", "-x", "yuv420p", "-D", "-r", str(clean_fps), "-f", device]
     if geometry:
         cmd.extend(["-g", geometry])
     elif output_name:
@@ -944,7 +804,6 @@ def build_wf_recorder_cmd(
     audio_bitrate_kbps: int = DEFAULT_RECORDER_AUDIO_BITRATE_KBPS,
     threads: int = 4,
 ) -> list[str]:
-    """Build a wf-recorder CLI command with configurable rate control, profiles & low-RAM threading."""
     clean_codec = codec if codec in VALID_CODECS else DEFAULT_RECORDER_CODEC
     clean_rc = rate_control if rate_control in VALID_RATE_CONTROLS else DEFAULT_RECORDER_RATE_CONTROL
     clean_pixfmt = pixel_format if pixel_format in VALID_PIXFMTS else DEFAULT_RECORDER_PIXFMT
@@ -955,17 +814,7 @@ def build_wf_recorder_cmd(
     clean_audio_kbps = _clamp_int(audio_bitrate_kbps, DEFAULT_RECORDER_AUDIO_BITRATE_KBPS, 64, 320)
     clean_threads = _clamp_int(threads, 4, 1, 16)
 
-    cmd = [
-        "wf-recorder",
-        "-y",
-        "-x",
-        clean_pixfmt,
-        "-c",
-        clean_codec,
-        "-p",
-        f"preset={clean_preset}",
-    ]
-
+    cmd = ["wf-recorder", "-y", "-x", clean_pixfmt, "-c", clean_codec, "-p", f"preset={clean_preset}"]
     if clean_rc in ("crf", "crf_capped"):
         cmd.extend(["-p", f"crf={clean_crf}"])
 
@@ -979,7 +828,7 @@ def build_wf_recorder_cmd(
             cmd.extend(["-p", f"x264-params=vbv-maxrate={clean_kbps}:vbv-bufsize={clean_kbps * 2}"])
         cmd.extend(["-b", str(clean_bframes)])
     else:
-        # wf-recorder 0.6.0 fails on libx265 when -b is forced alongside preset/crf
+        # wf-recorder 0.6.0 fails on libx265 if -b is passed
         if clean_rc == "cbr":
             cmd.extend(["-p", f"x265-params=bitrate={clean_kbps}:vbv-maxrate={clean_kbps}:vbv-bufsize={clean_kbps * 2}"])
         elif clean_rc == "crf_capped":
@@ -1014,7 +863,6 @@ def build_grim_cmd(
     png_level: int = 6,
     include_cursor: bool = False,
 ) -> list[str]:
-    """Build a grim CLI command for fullscreen or region screenshots."""
     clean_fmt = fmt if fmt in VALID_SCREENSHOT_FORMATS else "png"
     cmd = ["grim", "-t", clean_fmt]
     if clean_fmt == "jpeg":
@@ -1032,9 +880,7 @@ def build_grim_cmd(
 
 
 def _format_mode_summary(area: str, audio: str, fps: int) -> str:
-    area_lbl = _AREA_LABELS.get(area, "Pantalla completa")
-    audio_lbl = _AUDIO_LABELS.get(audio, "Sin audio")
-    return f"{area_lbl} · {audio_lbl} · {int(fps)} FPS"
+    return f"{_AREA_LABELS.get(area, 'Pantalla')} · {_AUDIO_LABELS.get(audio, 'Sin audio')} · {int(fps)} FPS"
 
 
 def _send_notification(
@@ -1069,12 +915,7 @@ def _send_notification(
         pass
 
 
-# ---------------------------------------------------------------------------
-# Screenshots
-# ---------------------------------------------------------------------------
-
 def open_screenshots_folder() -> bool:
-    """Ensure configured screenshots directory exists and open it."""
     folder = Path(load_capture_settings()["screenshots_dir"])
     folder.mkdir(parents=True, exist_ok=True)
     return launch_detached(["xdg-open", str(folder)])
@@ -1095,7 +936,6 @@ def take_screenshot(
     on_done: Callable[[dict[str, Any]], None] | None = None,
     blocking: bool = False,
 ) -> bool:
-    """Capture a screenshot via grim/slurp/wl-copy."""
     settings = load_capture_settings()
     eff_area = area if area in VALID_AREAS else settings["screenshot_area"]
     eff_countdown = int(countdown) if countdown in VALID_COUNTDOWNS else int(settings["screenshot_countdown"])
@@ -1113,17 +953,17 @@ def take_screenshot(
     path_env = gui_env.get("PATH", "")
     if not shutil.which("grim", path=path_env):
         if notify:
-            _send_notification("Captura de pantalla", "Error al capturar", "No se encontró grim en PATH.", icon="camera-photo-symbolic")
+            _send_notification("Captura", "Error", "grim no encontrado.", icon="camera-photo-symbolic")
         return False
     if eff_area == "region" and not shutil.which("slurp", path=path_env):
         if notify:
-            _send_notification("Captura de pantalla", "Error al capturar", "No se encontró slurp para seleccionar región.", icon="camera-photo-symbolic")
+            _send_notification("Captura", "Error", "slurp no encontrado.", icon="camera-photo-symbolic")
         return False
     if eff_copy and not shutil.which("wl-copy", path=path_env):
         eff_copy = False
         if not eff_save:
             if notify:
-                _send_notification("Captura de pantalla", "Error al capturar", "No se encontró wl-copy para copiar la imagen.", icon="camera-photo-symbolic")
+                _send_notification("Captura", "Error", "wl-copy no encontrado.", icon="camera-photo-symbolic")
             return False
 
     result_ok = True
@@ -1138,17 +978,11 @@ def take_screenshot(
         target_output: str | None = output_name
         if eff_area == "region":
             try:
-                slurp_proc = subprocess.run(
-                    ["slurp"],
-                    env=gui_env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                slurp_proc = subprocess.run(["slurp"], env=gui_env, capture_output=True, text=True, check=False)
             except OSError as exc:
                 result_ok = False
                 if notify:
-                    _send_notification("Captura de pantalla", "Error al capturar", str(exc), icon="camera-photo-symbolic")
+                    _send_notification("Captura", "Error", str(exc), icon="camera-photo-symbolic")
                 return
             geom = (slurp_proc.stdout or "").strip()
             if slurp_proc.returncode != 0 or not geom:
@@ -1162,14 +996,7 @@ def take_screenshot(
         if eff_countdown > 0:
             for rem in range(eff_countdown, 0, -1):
                 if notify:
-                    _send_notification(
-                        "Captura de pantalla",
-                        "Captura de pantalla",
-                        f"Tomando captura en {rem}…",
-                        icon="camera-photo-symbolic",
-                        transient=True,
-                        expire_ms=1000,
-                    )
+                    _send_notification("Captura", "Captura", f"{rem}…", icon="camera-photo-symbolic", transient=True, expire_ms=1000)
                 time.sleep(1.0)
 
         ext = "jpg" if eff_fmt == "jpeg" else "png"
@@ -1185,7 +1012,7 @@ def take_screenshot(
                 except OSError as exc:
                     result_ok = False
                     if notify:
-                        _send_notification("Captura de pantalla", "Error al guardar", str(exc), icon="camera-photo-symbolic")
+                        _send_notification("Captura", "Error", str(exc), icon="camera-photo-symbolic")
                     return
                 ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
                 out_path = target_dir / f"Captura_{ts}.{ext}"
@@ -1202,9 +1029,8 @@ def take_screenshot(
             res = subprocess.run(grim_cmd, env=gui_env, capture_output=True, text=True, check=False)
             if res.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
                 result_ok = False
-                msg = (res.stderr or "").strip() or "grim no pudo generar la captura"
                 if notify:
-                    _send_notification("Captura de pantalla", "Error al capturar", msg, icon="camera-photo-symbolic")
+                    _send_notification("Captura", "Error", (res.stderr or "").strip() or "Error en grim", icon="camera-photo-symbolic")
                 return
 
         copied = False
@@ -1212,8 +1038,7 @@ def take_screenshot(
             mime = "image/jpeg" if eff_fmt == "jpeg" else "image/png"
             try:
                 if out_path is not None and out_path.exists():
-                    img_bytes = out_path.read_bytes()
-                    cp = subprocess.run(["wl-copy", "--type", mime], input=img_bytes, env=gui_env, check=False)
+                    cp = subprocess.run(["wl-copy", "--type", mime], input=out_path.read_bytes(), env=gui_env, check=False)
                     copied = cp.returncode == 0
                 else:
                     grim_cmd = build_grim_cmd(
@@ -1243,32 +1068,18 @@ def take_screenshot(
             return
 
         if out_path is not None:
-            body = out_path.name + (" · Copiada al portapapeles" if copied else "")
+            body = out_path.name + (" · Copiada" if copied else "")
             if blocking:
-                _send_notification("Captura de pantalla", "Captura guardada", body, icon="camera-photo-symbolic")
+                _send_notification("Captura", "Guardada", body, icon="camera-photo-symbolic")
             elif shutil.which("notify-send", path=path_env):
                 cmd = [
-                    "notify-send",
-                    "-a",
-                    "Captura de pantalla",
-                    "-i",
-                    "camera-photo-symbolic",
-                    "-A",
-                    "open=Abrir imagen",
-                    "-A",
-                    "folder=Abrir carpeta",
-                    "Captura guardada",
-                    body,
+                    "notify-send", "-a", "Captura", "-i", "camera-photo-symbolic",
+                    "-A", "open=Abrir", "-A", "folder=Carpeta", "Captura guardada", body,
                 ]
                 try:
                     proc = subprocess.Popen(
-                        cmd,
-                        env=gui_env,
-                        start_new_session=True,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        text=True,
+                        cmd, env=gui_env, start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                     )
                     out, _ = proc.communicate(timeout=120)
                     action = (out or "").strip()
@@ -1279,14 +1090,7 @@ def take_screenshot(
                 except Exception:
                     pass
         elif copied:
-            _send_notification(
-                "Captura de pantalla",
-                "Captura copiada",
-                "La imagen está lista en el portapapeles.",
-                icon="camera-photo-symbolic",
-                transient=True,
-                expire_ms=3000,
-            )
+            _send_notification("Captura", "Copiada", "", icon="camera-photo-symbolic", transient=True, expire_ms=3000)
 
     if blocking:
         _worker()
@@ -1295,13 +1099,7 @@ def take_screenshot(
     return True
 
 
-# ---------------------------------------------------------------------------
-# ScreenRecorder lifecycle controller (recording + v4l2 virtual camera stream)
-# ---------------------------------------------------------------------------
-
 class ScreenRecorder:
-    """Thread-safe controller managing wf-recorder lifecycle, countdowns & virtual camera streaming."""
-
     def __init__(
         self,
         recordings_dir: Path | None = None,
@@ -1320,7 +1118,7 @@ class ScreenRecorder:
         self._lock = threading.Lock()
         self._callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._state: str = "idle"
-        self._mode: str = "record"  # "record" | "stream"
+        self._mode: str = "record"
         self._stream_device: str | None = None
         self._stream_label: str | None = None
         self._proc: subprocess.Popen[str] | None = None
@@ -1341,7 +1139,6 @@ class ScreenRecorder:
         return Path(cfg["recordings_dir"])
 
     def on_state_changed(self, callback: Callable[[dict[str, Any]], None]) -> None:
-        """Register a state listener (dispatched on GLib loop if active, else directly)."""
         with self._lock:
             if callback not in self._callbacks:
                 self._callbacks.append(callback)
@@ -1386,7 +1183,6 @@ class ScreenRecorder:
         return ok
 
     def is_recording(self) -> bool:
-        """Return True if a managed or external wf-recorder instance is currently running."""
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return True
@@ -1395,26 +1191,23 @@ class ScreenRecorder:
         return self._has_external_wf_recorder()
 
     def is_streaming(self) -> bool:
-        st = self.get_status()
-        return bool(st.get("streaming"))
+        return bool(self.get_status().get("streaming"))
 
     def get_status(self) -> dict[str, Any]:
-        """Return a snapshot dict describing the current recorder state."""
         with self._lock:
             proc_alive = self._proc is not None and self._proc.poll() is None
-            state = self._state
-            if state == "idle" and proc_alive:
-                state = "recording"
+            state = "recording" if (self._state == "idle" and proc_alive) else self._state
             elapsed = (
                 max(0.0, time.monotonic() - self._started_at)
                 if self._started_at is not None and state in ("recording", "stopping")
                 else 0.0
             )
+            active = state in ("recording", "stopping") or proc_alive
             return {
                 "state": state,
                 "mode": self._mode,
-                "recording": (state in ("recording", "stopping") or proc_alive) and self._mode == "record",
-                "streaming": (state in ("recording", "stopping") or proc_alive) and self._mode == "stream",
+                "recording": active and self._mode == "record",
+                "streaming": active and self._mode == "stream",
                 "busy": state in ("selecting", "countdown", "recording", "stopping") or proc_alive,
                 "stream_device": self._stream_device,
                 "stream_label": self._stream_label,
@@ -1427,7 +1220,6 @@ class ScreenRecorder:
             }
 
     def open_recordings_folder(self) -> bool:
-        """Ensure recordings directory exists and open it in the file manager."""
         folder = self._effective_recordings_dir()
         folder.mkdir(parents=True, exist_ok=True)
         return launch_detached(["xdg-open", str(folder)])
@@ -1441,16 +1233,8 @@ class ScreenRecorder:
         transient: bool = False,
         expire_ms: int | None = None,
     ) -> None:
-        if not self.notifications:
-            return
-        _send_notification(
-            "Grabación de pantalla",
-            summary,
-            body,
-            icon=icon,
-            transient=transient,
-            expire_ms=expire_ms,
-        )
+        if self.notifications:
+            _send_notification("Grabación", summary, body, icon=icon, transient=transient, expire_ms=expire_ms)
 
     def _dismiss_active_notif(self) -> None:
         with self._lock:
@@ -1467,28 +1251,13 @@ class ScreenRecorder:
             return
 
         def _worker() -> None:
-            title = "Transmitiendo pantalla a apps" if streaming else "Grabando pantalla"
+            title = "Transmitiendo" if streaming else "Grabando"
             icon = "video-display-symbolic" if streaming else "media-record-symbolic"
-            cmd = [
-                "notify-send",
-                "-a",
-                "Captura de pantalla",
-                "-i",
-                icon,
-                "-A",
-                "stop=Detener",
-                title,
-                summary_text,
-            ]
+            cmd = ["notify-send", "-a", "Captura", "-i", icon, "-A", "stop=Detener", title, summary_text]
             try:
                 np = subprocess.Popen(
-                    cmd,
-                    env=build_gui_env(),
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
+                    cmd, env=build_gui_env(), start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                 )
             except OSError:
                 return
@@ -1519,27 +1288,14 @@ class ScreenRecorder:
 
         def _worker() -> None:
             cmd = [
-                "notify-send",
-                "-a",
-                "Grabación de pantalla",
-                "-i",
-                "folder-videos-symbolic",
-                "-A",
-                "open=Abrir video",
-                "-A",
-                "folder=Abrir carpeta",
-                "Grabación guardada",
-                f"{out_file.name} ({duration_str})",
+                "notify-send", "-a", "Grabación", "-i", "folder-videos-symbolic",
+                "-A", "open=Abrir", "-A", "folder=Carpeta",
+                "Grabación guardada", f"{out_file.name} ({duration_str})",
             ]
             try:
                 proc = subprocess.Popen(
-                    cmd,
-                    env=build_gui_env(),
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
+                    cmd, env=build_gui_env(), start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                 )
                 out, _ = proc.communicate(timeout=120)
                 action = (out or "").strip()
@@ -1563,7 +1319,6 @@ class ScreenRecorder:
         output_name: str | None = None,
         on_before_capture: Callable[[], None] | None = None,
     ) -> bool:
-        """Start screen recording using saved or profile-selected encoding settings."""
         existing = load_recorder_prefs(path=self.prefs_file)
         prefs = save_recorder_prefs(
             {
@@ -1578,25 +1333,22 @@ class ScreenRecorder:
         if profile in QUALITY_PROFILES:
             adv = apply_quality_profile(adv, profile)
 
-        area = prefs["area"]
-        audio = prefs["audio"]
-        fps = prefs["fps"]
-        countdown = prefs["countdown"]
+        area, audio, fps, countdown = prefs["area"], prefs["audio"], prefs["fps"], prefs["countdown"]
         target_dir = self._effective_recordings_dir(adv)
-
         gui_env = build_gui_env()
         path_env = gui_env.get("PATH", "")
+
         if not shutil.which("wf-recorder", path=path_env):
             with self._lock:
-                self._last_error = "wf-recorder no está instalado en el sistema"
-            self._notify("Error al grabar", "No se encontró wf-recorder en PATH.")
+                self._last_error = "wf-recorder no encontrado"
+            self._notify("Error", "wf-recorder no encontrado.")
             self._emit_state()
             return False
 
         if area == "region" and not shutil.which("slurp", path=path_env):
             with self._lock:
-                self._last_error = "slurp no está instalado para seleccionar región"
-            self._notify("Error al grabar", "No se encontró slurp para seleccionar región.")
+                self._last_error = "slurp no encontrado"
+            self._notify("Error", "slurp no encontrado.")
             self._emit_state()
             return False
 
@@ -1635,17 +1387,10 @@ class ScreenRecorder:
                     self._state = "selecting"
                 self._emit_state()
                 try:
-                    slurp_proc = subprocess.run(
-                        ["slurp"],
-                        env=gui_env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
+                    slurp_proc = subprocess.run(["slurp"], env=gui_env, capture_output=True, text=True, check=False)
                 except OSError as exc:
-                    self._fail_and_reset(session_id, f"No se pudo ejecutar slurp: {exc}")
+                    self._fail_and_reset(session_id, str(exc))
                     return
-
                 geom = (slurp_proc.stdout or "").strip()
                 if slurp_proc.returncode != 0 or not geom:
                     self._reset_to_idle(session_id)
@@ -1667,12 +1412,7 @@ class ScreenRecorder:
                         self._state = "countdown"
                         self._countdown_remaining = rem
                     self._emit_state()
-                    self._notify(
-                        "Grabación de pantalla",
-                        f"Iniciando en {rem}…",
-                        transient=True,
-                        expire_ms=1000,
-                    )
+                    self._notify("Grabación", f"{rem}…", transient=True, expire_ms=1000)
                     if self._cancel_event.wait(1.0):
                         self._reset_to_idle(session_id)
                         return
@@ -1685,16 +1425,15 @@ class ScreenRecorder:
                 try:
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                 except OSError as exc:
-                    self._fail_and_reset(session_id, f"No se pudo crear la carpeta destino: {exc}")
+                    self._fail_and_reset(session_id, str(exc))
                     return
             else:
                 try:
                     target_dir.mkdir(parents=True, exist_ok=True)
                 except OSError as exc:
-                    self._fail_and_reset(session_id, f"No se pudo crear la carpeta de grabaciones: {exc}")
+                    self._fail_and_reset(session_id, str(exc))
                     return
-                ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-                out_path = target_dir / f"Grabacion_{ts}.mp4"
+                out_path = target_dir / f"Grabacion_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.mp4"
 
             cmd = build_wf_recorder_cmd(
                 out_path,
@@ -1716,22 +1455,17 @@ class ScreenRecorder:
 
             try:
                 proc = subprocess.Popen(
-                    cmd,
-                    env=gui_env,
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
+                    cmd, env=gui_env, start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                 )
             except OSError as exc:
-                self._fail_and_reset(session_id, f"No se pudo iniciar wf-recorder: {exc}")
+                self._fail_and_reset(session_id, str(exc))
                 return
 
             time.sleep(0.35)
             if proc.poll() is not None:
                 _, stderr_txt = proc.communicate()
-                msg = (stderr_txt or "").strip().splitlines()[-1] if stderr_txt else "wf-recorder falló al iniciar"
+                msg = (stderr_txt or "").strip().splitlines()[-1] if stderr_txt else "wf-recorder falló"
                 self._fail_and_reset(session_id, msg)
                 return
 
@@ -1748,8 +1482,7 @@ class ScreenRecorder:
                 self._countdown_remaining = 0
                 self._state = "recording"
 
-            status = self.get_status()
-            self._write_runtime_state(status)
+            self._write_runtime_state(self.get_status())
             self._emit_state()
             self._spawn_recording_notification(self._mode_summary, session_id)
 
@@ -1769,8 +1502,7 @@ class ScreenRecorder:
                     self._last_file = out_path
                     self._last_error = None
                 else:
-                    err_line = (stderr_txt or "").strip().splitlines()[-1] if stderr_txt else "La grabación no produjo archivo"
-                    self._last_error = err_line
+                    self._last_error = (stderr_txt or "").strip().splitlines()[-1] if stderr_txt else "Sin archivo generado"
 
             self._dismiss_active_notif()
             self._write_runtime_state(self.get_status())
@@ -1779,7 +1511,7 @@ class ScreenRecorder:
             if saved_ok:
                 self._spawn_saved_notification(out_path, format_duration(duration_sec))
             else:
-                self._notify("Error al grabar", self._last_error or "No se pudo guardar el video.")
+                self._notify("Error", self._last_error or "Error al guardar.")
 
         threading.Thread(target=_workflow, daemon=True).start()
         return True
@@ -1792,41 +1524,34 @@ class ScreenRecorder:
         output_name: str | None = None,
         on_before_capture: Callable[[], None] | None = None,
     ) -> bool:
-        """Stream live Wayland screen (monitor or region) to a v4l2loopback virtual camera."""
         existing = load_recorder_prefs(path=self.prefs_file)
         area_eff = existing["area"] if area is None else area
         fps_eff = min(60, max(15, int(existing["fps"] if fps is None else fps)))
-
         gui_env = build_gui_env()
         path_env = gui_env.get("PATH", "")
+
         if not shutil.which("wf-recorder", path=path_env):
             with self._lock:
-                self._last_error = "wf-recorder no está instalado en el sistema"
-            self._notify("Error al transmitir", "No se encontró wf-recorder en PATH.")
+                self._last_error = "wf-recorder no encontrado"
+            self._notify("Error", "wf-recorder no encontrado.")
             self._emit_state()
             return False
 
         if area_eff == "region" and not shutil.which("slurp", path=path_env):
             with self._lock:
-                self._last_error = "slurp no está instalado para seleccionar región"
-            self._notify("Error al transmitir", "No se encontró slurp para seleccionar región.")
+                self._last_error = "slurp no encontrado"
+            self._notify("Error", "slurp no encontrado.")
             self._emit_state()
             return False
 
         if device:
-            dev_path = device
-            card_label = VIRTUAL_CAM_LABEL
+            dev_path, card_label = device, VIRTUAL_CAM_LABEL
         else:
             vcam = find_virtual_camera_device()
             if vcam is None:
-                msg = "Cámara virtual no activa (carga v4l2loopback con exclusive_caps=1)"
                 with self._lock:
-                    self._last_error = msg
-                self._notify(
-                    "Cámara virtual no disponible",
-                    'Ejecuta: sudo modprobe v4l2loopback video_nr=10 card_label="Turing Screen Stream" exclusive_caps=1',
-                    icon="video-display-symbolic",
-                )
+                    self._last_error = "v4l2loopback no activo"
+                self._notify("Cámara virtual", "v4l2loopback no activo.", icon="video-display-symbolic")
                 self._emit_state()
                 return False
             dev_path, card_label = vcam
@@ -1844,8 +1569,8 @@ class ScreenRecorder:
             self._cancel_event.clear()
             self._last_error = None
             self._countdown_remaining = 0
-            area_lbl = "Región" if area_eff == "region" else "Pantalla"
-            self._mode_summary = f"{card_label} ({dev_path}) · {area_lbl} · {fps_eff} FPS"
+            area_lbl = _AREA_LABELS.get(area_eff, "Pantalla")
+            self._mode_summary = f"{dev_path} · {area_lbl} · {fps_eff} FPS"
             self._state = "selecting" if area_eff == "region" else "recording"
 
         self._emit_state()
@@ -1862,17 +1587,10 @@ class ScreenRecorder:
             geometry: str | None = None
             if area_eff == "region":
                 try:
-                    slurp_proc = subprocess.run(
-                        ["slurp"],
-                        env=gui_env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
+                    slurp_proc = subprocess.run(["slurp"], env=gui_env, capture_output=True, text=True, check=False)
                 except OSError as exc:
-                    self._fail_and_reset(session_id, f"No se pudo ejecutar slurp: {exc}")
+                    self._fail_and_reset(session_id, str(exc))
                     return
-
                 geom = (slurp_proc.stdout or "").strip()
                 if slurp_proc.returncode != 0 or not geom:
                     self._reset_to_idle(session_id)
@@ -1884,31 +1602,21 @@ class ScreenRecorder:
                 return
 
             resolved_out = None if geometry else (output_name or resolve_focused_output())
-            cmd = build_wf_stream_cmd(
-                dev_path,
-                geometry=geometry,
-                output_name=resolved_out,
-                fps=fps_eff,
-            )
+            cmd = build_wf_stream_cmd(dev_path, geometry=geometry, output_name=resolved_out, fps=fps_eff)
 
             try:
                 proc = subprocess.Popen(
-                    cmd,
-                    env=gui_env,
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
+                    cmd, env=gui_env, start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                 )
             except OSError as exc:
-                self._fail_and_reset(session_id, f"No se pudo iniciar la transmisión: {exc}")
+                self._fail_and_reset(session_id, str(exc))
                 return
 
             time.sleep(0.35)
             if proc.poll() is not None:
                 _, stderr_txt = proc.communicate()
-                msg = (stderr_txt or "").strip().splitlines()[-1] if stderr_txt else "wf-recorder falló al transmitir a v4l2"
+                msg = (stderr_txt or "").strip().splitlines()[-1] if stderr_txt else "Error en salida v4l2"
                 self._fail_and_reset(session_id, msg)
                 return
 
@@ -1925,8 +1633,7 @@ class ScreenRecorder:
                 self._countdown_remaining = 0
                 self._state = "recording"
 
-            status = self.get_status()
-            self._write_runtime_state(status)
+            self._write_runtime_state(self.get_status())
             self._emit_state()
             self._spawn_recording_notification(self._mode_summary, session_id, streaming=True)
 
@@ -1970,12 +1677,11 @@ class ScreenRecorder:
             self._countdown_remaining = 0
             self._started_at = None
             self._output_file = None
-        self._notify("Error al grabar", message)
+        self._notify("Error", message)
         self._write_runtime_state(self.get_status())
         self._emit_state()
 
     def stop(self) -> None:
-        """Stop an active recording/stream cleanly via SIGINT (or cancel countdown)."""
         with self._lock:
             self._cancel_event.set()
             proc = self._proc
